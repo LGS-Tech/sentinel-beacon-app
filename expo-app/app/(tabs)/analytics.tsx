@@ -1,15 +1,151 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
+  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
 
+import { AnalyticsChart, type SeriesPoint } from '@/components/AnalyticsChart';
 import { ApiError, getAnalyticsSummary, type AnalyticsSummary } from '@/lib/api';
+
+type DashboardStyleId = 'acme' | 'midnight' | 'contrast';
+
+export type ChartPresentation =
+  | 'bar'
+  | 'line'
+  | 'pie'
+  | 'histogram'
+  | 'scatter'
+  | 'combo';
+
+interface DashboardStyleTheme {
+  id: DashboardStyleId;
+  label: string;
+  description: string;
+  screenBg: string;
+  surfaceBg: string;
+  panelBg: string;
+  borderColor: string;
+  textPrimary: string;
+  textSecondary: string;
+  trackBg: string;
+  defaultAccent: string;
+  radius: number;
+}
+
+const STYLE_THEMES: Record<DashboardStyleId, DashboardStyleTheme> = {
+  acme: {
+    id: 'acme',
+    label: 'Acme Clean',
+    description: 'Light cards, soft shadows, crisp brand accent',
+    screenBg: '#F5F7FA',
+    surfaceBg: '#FFFFFF',
+    panelBg: '#FFFFFF',
+    borderColor: '#E5E7EB',
+    textPrimary: '#111827',
+    textSecondary: '#6B7280',
+    trackBg: '#EEF2FF',
+    defaultAccent: '#2563EB',
+    radius: 16,
+  },
+  midnight: {
+    id: 'midnight',
+    label: 'Midnight Ops',
+    description: 'Dark slate canvas with high-visibility telemetry cards',
+    screenBg: '#0F172A',
+    surfaceBg: '#1E293B',
+    panelBg: '#1E293B',
+    borderColor: '#334155',
+    textPrimary: '#F8FAFC',
+    textSecondary: '#94A3B8',
+    trackBg: '#0F172A',
+    defaultAccent: '#38BDF8',
+    radius: 12,
+  },
+  contrast: {
+    id: 'contrast',
+    label: 'High Contrast',
+    description: 'Strong borders, sharp corners, maximum legibility',
+    screenBg: '#FFFFFF',
+    surfaceBg: '#FFFFFF',
+    panelBg: '#F9FAFB',
+    borderColor: '#111827',
+    textPrimary: '#000000',
+    textSecondary: '#1F2937',
+    trackBg: '#E5E7EB',
+    defaultAccent: '#1D4ED8',
+    radius: 4,
+  },
+};
+
+interface DashboardPrefs {
+  styleId: DashboardStyleId;
+  brandName: string;
+  accentColor: string;
+  compactMode: boolean;
+  incidentChartType: Exclude<ChartPresentation, 'combo'>;
+  responseChartType: Extract<ChartPresentation, 'line' | 'bar' | 'combo' | 'scatter'>;
+  showOverview: boolean;
+  showIncidents: boolean;
+  showHotspots: boolean;
+  showResponseTime: boolean;
+  showEmergencyServices: boolean;
+  showAiAssistant: boolean;
+}
+
+const DEFAULT_PREFS: DashboardPrefs = {
+  styleId: 'acme',
+  brandName: 'Acme',
+  accentColor: STYLE_THEMES.acme.defaultAccent,
+  compactMode: false,
+  incidentChartType: 'bar',
+  responseChartType: 'line',
+  showOverview: true,
+  showIncidents: true,
+  showHotspots: true,
+  showResponseTime: true,
+  showEmergencyServices: true,
+  showAiAssistant: true,
+};
+
+const PREFS_STORAGE_KEY = 'analytics_screen_prefs_v2';
+const ACCENT_PRESETS = ['#2563EB', '#0D9488', '#7C3AED', '#DC2626', '#D97706', '#38BDF8'];
+
+const INCIDENT_MODES: { id: Exclude<ChartPresentation, 'combo'>; label: string }[] = [
+  { id: 'bar', label: 'Bar' },
+  { id: 'pie', label: 'Pie' },
+  { id: 'line', label: 'Line' },
+  { id: 'histogram', label: 'Histogram' },
+  { id: 'scatter', label: 'Scatter' },
+];
+
+const RESPONSE_MODES: {
+  id: Extract<ChartPresentation, 'line' | 'bar' | 'combo' | 'scatter'>;
+  label: string;
+}[] = [
+  { id: 'line', label: 'Line' },
+  { id: 'bar', label: 'Bar' },
+  { id: 'combo', label: 'Combo' },
+  { id: 'scatter', label: 'Scatter' },
+];
+
+// Placeholder response-time yellow line data until wired to something else
+const responseTimes = [
+  { month: 'Mar', pct: 72, secondary: 45 },
+  { month: 'Apr', pct: 58, secondary: 62 },
+  { month: 'May', pct: 64, secondary: 50 },
+  { month: 'Jun', pct: 46, secondary: 70 },
+  { month: 'Jul', pct: 52, secondary: 55 },
+  { month: 'Aug', pct: 38, secondary: 80 },
+];
 
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return '—';
@@ -29,47 +165,42 @@ function formatResolvedRate(closed: number, total: number): string {
   return `${Math.round((closed / total) * 100)}%`;
 }
 
-// analytics:
-// needs a line chart for the average response time
-// also needs the actual values connected
-// might need a page for when there isn't enough data
-
-const responseTimes = [
-  {
-    month: 'Mar',
-    height: '72%',
-  },
-  {
-    month: 'Apr',
-    height: '58%',
-  },
-  {
-    month: 'May',
-    height: '64%',
-  },
-  {
-    month: 'Jun',
-    height: '46%',
-  },
-  {
-    month: 'Jul',
-    height: '52%',
-  },
-  {
-    month: 'Aug',
-    height: '38%',
-  },
-];
-
 export default function AnalyticsScreen() {
   const { width } = useWindowDimensions();
-
   const desktop = width >= 768;
 
   const [data, setData] = useState<AnalyticsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [restricted, setRestricted] = useState(false);
+
+  const [prefs, setPrefs] = useState<DashboardPrefs>(DEFAULT_PREFS);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(PREFS_STORAGE_KEY);
+        if (active && raw) {
+          setPrefs({ ...DEFAULT_PREFS, ...JSON.parse(raw) });
+        }
+      } catch {
+        // Fallback to DEFAULT_PREFS if storage is unavailable
+      } finally {
+        if (active) setPrefsLoaded(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!prefsLoaded) return;
+    AsyncStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs)).catch(() => {});
+  }, [prefs, prefsLoaded]);
 
   useFocusEffect(
     useCallback(() => {
@@ -110,12 +241,37 @@ export default function AnalyticsScreen() {
     }, [])
   );
 
+  const theme = STYLE_THEMES[prefs.styleId] ?? STYLE_THEMES.acme;
+  const accent = prefs.accentColor || theme.defaultAccent;
+  const cardPad = prefs.compactMode ? 12 : 18;
+  const sectionGap = prefs.compactMode ? 16 : 28;
+
+  const selectStyle = (nextId: DashboardStyleId) => {
+    const nextTheme = STYLE_THEMES[nextId];
+    setPrefs((prev) => ({
+      ...prev,
+      styleId: nextId,
+      accentColor: nextTheme.defaultAccent,
+    }));
+  };
+
+  const togglePref = (key: keyof DashboardPrefs) => {
+    setPrefs((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const cardSurface = {
+    backgroundColor: theme.surfaceBg,
+    borderColor: theme.borderColor,
+    borderWidth: theme.id === 'contrast' ? 2 : 1,
+    borderRadius: theme.radius,
+    padding: cardPad,
+  };
+
   if (loading && !data) {
     return (
-      <View style={[styles.container, styles.centered]}>
-        <ActivityIndicator size="large" color="#2563EB" />
-
-        <Text style={styles.loadingText}>
+      <View style={[styles.container, styles.centered, { backgroundColor: theme.screenBg }]}>
+        <ActivityIndicator size="large" color={accent} />
+        <Text style={[styles.loadingText, { color: theme.textSecondary }]}>
           Loading analytics…
         </Text>
       </View>
@@ -124,8 +280,8 @@ export default function AnalyticsScreen() {
 
   if (restricted) {
     return (
-      <View style={[styles.container, styles.centered]}>
-        <Text style={styles.errorHint} accessibilityRole="text">
+      <View style={[styles.container, styles.centered, { backgroundColor: theme.screenBg }]}>
+        <Text style={[styles.errorHint, { color: theme.textSecondary }]} accessibilityRole="text">
           You have restricted access. Contact admin.
         </Text>
       </View>
@@ -134,16 +290,12 @@ export default function AnalyticsScreen() {
 
   if (error && !data) {
     return (
-      <View style={[styles.container, styles.centered]}>
-        <Text style={styles.errorTitle}>
+      <View style={[styles.container, styles.centered, { backgroundColor: theme.screenBg }]}>
+        <Text style={[styles.errorTitle, { color: theme.textPrimary }]}>
           Analytics unavailable
         </Text>
-
-        <Text style={styles.errorText}>
-          {error}
-        </Text>
-
-        <Text style={styles.errorHint}>
+        <Text style={styles.errorText}>{error}</Text>
+        <Text style={[styles.errorHint, { color: theme.textSecondary }]}>
           Please try again shortly. If the problem continues, contact admin.
         </Text>
       </View>
@@ -153,26 +305,10 @@ export default function AnalyticsScreen() {
   const summary = data!;
 
   const overview = [
-    {
-      number: String(summary.active),
-      title: 'Active Cases',
-      extra: '',
-    },
-    {
-      number: String(summary.closed),
-      title: 'Closed Cases',
-      extra: '',
-    },
-    {
-      number: formatDuration(summary.avgDurationMs),
-      title: 'Avg Case Duration',
-      extra: '',
-    },
-    {
-      number: formatResolvedRate(summary.closed, summary.total),
-      title: 'Resolved',
-      extra: '',
-    },
+    { number: String(summary.active), title: 'Active Cases' },
+    { number: String(summary.closed), title: 'Closed Cases' },
+    { number: formatDuration(summary.avgDurationMs), title: 'Avg Case Duration' },
+    { number: formatResolvedRate(summary.closed, summary.total), title: 'Resolved' },
   ];
 
   const incidentData = summary.byCategory.length
@@ -181,305 +317,430 @@ export default function AnalyticsScreen() {
         number: item.count,
         text: `${item.count} Cases`,
       }))
-    : [
-        {
-          name: 'No data yet',
-          number: 0,
-          text: '0 Cases',
-        },
-      ];
+    : [{ name: 'No data yet', number: 0, text: '0 Cases' }];
 
-  const highestIncidentNumber = Math.max(
-    ...incidentData.map((item) => item.number),
-    1
-  );
+  const incidentSeriesPoints: SeriesPoint[] = incidentData.map((item) => ({
+    label: item.name,
+    value: item.number,
+  }));
+
+  const responseSeriesPoints: SeriesPoint[] = responseTimes.map((item) => ({
+    label: item.month,
+    value: item.pct,
+    secondaryValue: item.secondary,
+  }));
 
   const hotspots = summary.hotspots.length
     ? summary.hotspots.map((item) => ({
         name: item.label,
         incidents: `${item.count} incidents`,
       }))
-    : [
-        {
-          name: 'No locations yet',
-          incidents: '0 incidents',
-        },
-      ];
+    : [{ name: 'No locations yet', incidents: '0 incidents' }];
 
   const emergencyServices = [
-    {
-      name: 'Police Called',
-      amount: `${summary.servicesContacted.police} Times`,
-    },
-    {
-      name: 'Fire Brigade Called',
-      amount: `${summary.servicesContacted.fire} Times`,
-    },
-    {
-      name: 'Ambulance Called',
-      amount: `${summary.servicesContacted.ambulance} Times`,
-    },
+    { name: 'Police Called', amount: `${summary.servicesContacted.police} Times` },
+    { name: 'Fire Brigade Called', amount: `${summary.servicesContacted.fire} Times` },
+    { name: 'Ambulance Called', amount: `${summary.servicesContacted.ambulance} Times` },
+  ];
+
+  const sectionToggles: { key: keyof DashboardPrefs; label: string }[] = [
+    { key: 'showOverview', label: 'Overview KPIs' },
+    { key: 'showIncidents', label: 'Number of Incidents' },
+    { key: 'showHotspots', label: 'Incident Hotspots' },
+    { key: 'showResponseTime', label: 'Average Response Time' },
+    { key: 'showEmergencyServices', label: 'Emergency Services' },
+    { key: 'showAiAssistant', label: 'AI Assistant' },
   ];
 
   return (
     <ScrollView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: theme.screenBg }]}
       contentContainerStyle={[
         styles.content,
         desktop && styles.desktopContent,
       ]}
       showsVerticalScrollIndicator={false}
     >
-      {/* Overview */}
+      {/* Header & Customization Trigger */}
+      <View style={styles.headerRow}>
+        <View>
+          <View style={[styles.badge, { backgroundColor: accent }]}>
+            <Text style={styles.badgeText}>
+              {prefs.brandName || 'Workspace'} · {theme.label}
+            </Text>
+          </View>
+          <Text style={[styles.screenTitle, { color: theme.textPrimary }]}>
+            Analytics
+          </Text>
+        </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>
-          Overview
-        </Text>
+        <TouchableOpacity
+          style={[
+            styles.customizeBtn,
+            {
+              backgroundColor: theme.surfaceBg,
+              borderColor: customizeOpen ? accent : theme.borderColor,
+              borderRadius: Math.min(theme.radius, 12),
+            },
+          ]}
+          onPress={() => setCustomizeOpen((prev) => !prev)}
+        >
+          <Text style={[styles.customizeBtnText, { color: accent }]}>
+            {customizeOpen ? 'Done' : 'Styles & Charts'}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
+      {/* Customization Panel */}
+      {customizeOpen && (
         <View
           style={[
-            styles.stats,
-            desktop && styles.statsDesktop,
+            styles.customPanel,
+            {
+              backgroundColor: theme.panelBg,
+              borderColor: accent,
+              borderRadius: theme.radius,
+            },
           ]}
         >
-          {overview.map((item) => (
-            <View
-              key={item.title}
-              style={[
-                styles.statCard,
-                desktop && styles.statCardDesktop,
-              ]}
-            >
-              <Text style={styles.statNumber}>
-                {item.number}
-              </Text>
+          <View style={styles.customPanelHeader}>
+            <Text style={[styles.customPanelTitle, { color: theme.textPrimary }]}>
+              Dashboard Style & Charts
+            </Text>
+            <TouchableOpacity onPress={() => setPrefs(DEFAULT_PREFS)}>
+              <Text style={[styles.resetText, { color: accent }]}>Reset</Text>
+            </TouchableOpacity>
+          </View>
 
-              <Text style={styles.statTitle}>
-                {item.title}
-              </Text>
-
-              {item.extra ? (
-                <Text
+          <View style={styles.styleOptionList}>
+            {(Object.keys(STYLE_THEMES) as DashboardStyleId[]).map((id) => {
+              const option = STYLE_THEMES[id];
+              const activeStyle = prefs.styleId === id;
+              return (
+                <TouchableOpacity
+                  key={id}
+                  onPress={() => selectStyle(id)}
                   style={[
-                    styles.statExtra,
-                    item.extra === 'Needs attention' &&
-                      styles.warningText,
+                    styles.styleOptionCard,
+                    {
+                      backgroundColor: theme.screenBg,
+                      borderColor: activeStyle ? accent : theme.borderColor,
+                      borderWidth: activeStyle ? 2 : 1,
+                      borderRadius: Math.min(theme.radius, 12),
+                    },
                   ]}
                 >
-                  {item.extra}
-                </Text>
-              ) : null}
+                  <Text style={[styles.styleOptionTitle, { color: theme.textPrimary }]}>
+                    {option.label}
+                  </Text>
+                  <Text style={[styles.styleOptionDesc, { color: theme.textSecondary }]}>
+                    {option.description}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.fieldLabel, { color: theme.textPrimary }]}>
+            Incident Chart Presentation
+          </Text>
+          <View style={styles.chipRow}>
+            {INCIDENT_MODES.map((mode) => {
+              const selected = prefs.incidentChartType === mode.id;
+              return (
+                <TouchableOpacity
+                  key={mode.id}
+                  onPress={() => setPrefs((p) => ({ ...p, incidentChartType: mode.id }))}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: selected ? accent : theme.screenBg,
+                      borderColor: selected ? accent : theme.borderColor,
+                      borderRadius: Math.min(theme.radius, 10),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: selected ? '#FFFFFF' : theme.textPrimary },
+                    ]}
+                  >
+                    {mode.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.fieldLabel, { color: theme.textPrimary }]}>
+            Response Time Presentation
+          </Text>
+          <View style={styles.chipRow}>
+            {RESPONSE_MODES.map((mode) => {
+              const selected = prefs.responseChartType === mode.id;
+              return (
+                <TouchableOpacity
+                  key={mode.id}
+                  onPress={() => setPrefs((p) => ({ ...p, responseChartType: mode.id }))}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: selected ? accent : theme.screenBg,
+                      borderColor: selected ? accent : theme.borderColor,
+                      borderRadius: Math.min(theme.radius, 10),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: selected ? '#FFFFFF' : theme.textPrimary },
+                    ]}
+                  >
+                    {mode.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.fieldLabel, { color: theme.textPrimary }]}>
+            Organization Label
+          </Text>
+          <TextInput
+            style={[
+              styles.textInput,
+              {
+                backgroundColor: theme.screenBg,
+                borderColor: theme.borderColor,
+                color: theme.textPrimary,
+                borderRadius: Math.min(theme.radius, 10),
+              },
+            ]}
+            value={prefs.brandName}
+            onChangeText={(text) => setPrefs((p) => ({ ...p, brandName: text }))}
+            placeholder="e.g. Acme"
+            placeholderTextColor={theme.textSecondary}
+          />
+
+          <Text style={[styles.fieldLabel, { color: theme.textPrimary }]}>
+            Accent Color
+          </Text>
+          <View style={styles.swatchRow}>
+            {ACCENT_PRESETS.map((hex) => {
+              const selected = accent.toLowerCase() === hex.toLowerCase();
+              return (
+                <TouchableOpacity
+                  key={hex}
+                  onPress={() => setPrefs((p) => ({ ...p, accentColor: hex }))}
+                  style={[
+                    styles.swatch,
+                    { backgroundColor: hex },
+                    selected && { borderWidth: 3, borderColor: theme.textPrimary },
+                  ]}
+                />
+              );
+            })}
+          </View>
+
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: theme.textPrimary }]}>
+              Compact Density
+            </Text>
+            <Switch
+              value={prefs.compactMode}
+              onValueChange={() => togglePref('compactMode')}
+              trackColor={{ false: theme.borderColor, true: accent }}
+            />
+          </View>
+
+          <Text style={[styles.fieldLabel, { color: theme.textPrimary, marginTop: 12 }]}>
+            Visible Sections
+          </Text>
+          {sectionToggles.map((item) => (
+            <View key={item.key} style={styles.switchRow}>
+              <Text style={[styles.switchLabel, { color: theme.textPrimary }]}>
+                {item.label}
+              </Text>
+              <Switch
+                value={Boolean(prefs[item.key])}
+                onValueChange={() => togglePref(item.key)}
+                trackColor={{ false: theme.borderColor, true: accent }}
+              />
             </View>
           ))}
         </View>
-      </View>
+      )}
 
-      {/* Incidents and hotspots */}
+      {/* Overview */}
+      {prefs.showOverview && (
+        <View style={[styles.section, { marginBottom: sectionGap }]}>
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            Overview
+          </Text>
 
-      <View
-        style={[
-          styles.largeRow,
-          desktop && styles.largeRowDesktop,
-        ]}
-      >
-        <View
-          style={[
-            styles.leftSide,
-            desktop && styles.desktopColumn,
-          ]}
-        >
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              Number of incidents
-            </Text>
+          <View style={[styles.stats, desktop && styles.statsDesktop]}>
+            {overview.map((item) => (
+              <View
+                key={item.title}
+                style={[
+                  styles.statCard,
+                  cardSurface,
+                  { borderTopWidth: 3, borderTopColor: accent },
+                  desktop && styles.statCardDesktop,
+                ]}
+              >
+                <Text style={[styles.statNumber, { color: accent }]}>
+                  {item.number}
+                </Text>
+                <Text style={[styles.statTitle, { color: theme.textSecondary }]}>
+                  {item.title}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
 
-            <View style={styles.chartCard}>
-              <View style={styles.barChart}>
+      {/* Incidents, Hotspots, and Response Time */}
+      {(prefs.showIncidents || prefs.showHotspots || prefs.showResponseTime) && (
+        <View style={[styles.largeRow, desktop && styles.largeRowDesktop]}>
+          {prefs.showIncidents && (
+            <View style={[styles.leftSide, desktop && styles.desktopColumn]}>
+              <View style={[styles.section, { marginBottom: sectionGap }]}>
+                <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                  Number of incidents
+                </Text>
+
+                <View style={[styles.chartCard, cardSurface]}>
+                  <AnalyticsChart
+                    type={prefs.incidentChartType}
+                    points={incidentSeriesPoints}
+                    accentColor={accent}
+                    textColor={theme.textPrimary}
+                    mutedColor={theme.textSecondary}
+                    gridColor={theme.borderColor}
+                  />
+                </View>
+
                 {incidentData.map((item) => (
-                  <View
-                    key={item.name}
-                    style={styles.barColumn}
-                  >
-                    <Text style={styles.barNumber}>
-                      {item.number}
-                    </Text>
-
-                    <View style={styles.barBackground}>
-                      <View
-                        style={[
-                          styles.bar,
-                          {
-                            height:
-                              (item.number /
-                                highestIncidentNumber) *
-                              100,
-                          },
-                        ]}
-                      />
-                    </View>
-
-                    <Text style={styles.barName}>
+                  <View key={item.name} style={[styles.listItem, cardSurface]}>
+                    <Text style={[styles.listTitle, { color: theme.textPrimary }]}>
                       {item.name}
+                    </Text>
+                    <Text style={[styles.listValue, { color: accent }]}>
+                      {item.text}
                     </Text>
                   </View>
                 ))}
               </View>
             </View>
+          )}
 
-            {incidentData.map((item) => (
-              <View
-                key={item.name}
-                style={styles.listItem}
-              >
-                <Text style={styles.listTitle}>
-                  {item.name}
-                </Text>
+          {(prefs.showHotspots || prefs.showResponseTime) && (
+            <View style={[styles.rightSide, desktop && styles.desktopColumn]}>
+              {prefs.showHotspots && (
+                <View style={[styles.section, { marginBottom: sectionGap }]}>
+                  <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                    Incident Hotspots
+                  </Text>
 
-                <Text style={styles.listValue}>
-                  {item.text}
-                </Text>
-              </View>
-            ))}
-          </View>
+                  {hotspots.map((item) => (
+                    <View key={item.name} style={[styles.listItem, cardSurface]}>
+                      <Text style={[styles.listTitle, { color: theme.textPrimary }]}>
+                        {item.name}
+                      </Text>
+                      <Text style={[styles.listValue, { color: accent }]}>
+                        {item.incidents}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {prefs.showResponseTime && (
+                <View style={[styles.section, { marginBottom: sectionGap }]}>
+                  <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                    Average Response Time
+                  </Text>
+
+                  <View style={[styles.chartCard, cardSurface]}>
+                    <AnalyticsChart
+                      type={prefs.responseChartType}
+                      points={responseSeriesPoints}
+                      accentColor={accent}
+                      secondaryColor="#F59E0B"
+                      textColor={theme.textPrimary}
+                      mutedColor={theme.textSecondary}
+                      gridColor={theme.borderColor}
+                    />
+
+                    <Text style={[styles.chartText, { color: theme.textSecondary }]}>
+                      Average response time: {formatDuration(summary.avgDurationMs)}
+                    </Text>
+                  </View>
+                </View>
+              )}
+            </View>
+          )}
         </View>
+      )}
 
-        <View
-          style={[
-            styles.rightSide,
-            desktop && styles.desktopColumn,
-          ]}
-        >
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              Incident Hotspots
-            </Text>
-
-            {hotspots.map((item) => (
-              <View
-                key={item.name}
-                style={styles.listItem}
-              >
-                <Text style={styles.listTitle}>
-                  {item.name}
+      {/* Emergency Services and AI */}
+      {(prefs.showEmergencyServices || prefs.showAiAssistant) && (
+        <View style={[styles.bottomRow, desktop && styles.bottomRowDesktop]}>
+          {prefs.showEmergencyServices && (
+            <View style={[styles.emergencySection, desktop && styles.emergencyDesktop]}>
+              <View style={[styles.section, { marginBottom: sectionGap }]}>
+                <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                  Emergency Services
                 </Text>
 
-                <Text style={styles.listValue}>
-                  {item.incidents}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          {/* Response time */}
-
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              Average Response Time
-            </Text>
-
-            <View style={styles.chartCard}>
-              <View style={styles.responseChart}>
-                <View style={styles.responseLine} />
-                <View style={styles.responseLine} />
-                <View style={styles.responseLine} />
-
-                <View style={styles.responseBars}>
-                  {responseTimes.map((item) => (
+                <View
+                  style={[
+                    styles.emergencyCards,
+                    desktop && styles.emergencyCardsDesktop,
+                  ]}
+                >
+                  {emergencyServices.map((item) => (
                     <View
-                      key={item.month}
-                      style={styles.responseColumn}
+                      key={item.name}
+                      style={[
+                        styles.metricCard,
+                        cardSurface,
+                        desktop && styles.metricCardDesktop,
+                      ]}
                     >
-                      <View
-                        style={[
-                          styles.responseBar,
-                          {
-                            height: item.height as any,
-                          },
-                        ]}
-                      />
-
-                      <Text style={styles.responseMonth}>
-                        {item.month}
+                      <Text style={[styles.metricTitle, { color: theme.textSecondary }]}>
+                        {item.name}
+                      </Text>
+                      <Text style={[styles.metricNumber, { color: theme.textPrimary }]}>
+                        {item.amount}
                       </Text>
                     </View>
                   ))}
                 </View>
               </View>
-
-              <Text style={styles.chartText}>
-                Average response time: 1h 52m
-              </Text>
             </View>
-          </View>
-        </View>
-      </View>
+          )}
 
-      {/* Emergency services and AI */}
-
-      <View
-        style={[
-          styles.bottomRow,
-          desktop && styles.bottomRowDesktop,
-        ]}
-      >
-        <View
-          style={[
-            styles.emergencySection,
-            desktop && styles.emergencyDesktop,
-          ]}
-        >
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              Emergency Services
-            </Text>
-
-            <View
-              style={[
-                styles.emergencyCards,
-                desktop && styles.emergencyCardsDesktop,
-              ]}
-            >
-              {emergencyServices.map((item) => (
-                <View
-                  key={item.name}
-                  style={[
-                    styles.metricCard,
-                    desktop && styles.metricCardDesktop,
-                  ]}
-                >
-                  <Text style={styles.metricTitle}>
-                    {item.name}
-                  </Text>
-
-                  <Text style={styles.metricNumber}>
-                    {item.amount}
+          {prefs.showAiAssistant && (
+            <View style={[styles.aiSection, desktop && styles.aiDesktop]}>
+              <View style={[styles.section, { marginBottom: sectionGap }]}>
+                <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                  AI Assistant
+                </Text>
+                <View style={[styles.metricCard, cardSurface]}>
+                  <Text style={[styles.metricTitle, { color: theme.textSecondary }]}>
+                    Coming soon
                   </Text>
                 </View>
-              ))}
+              </View>
             </View>
-          </View>
+          )}
         </View>
-
-        <View
-          style={[
-            styles.aiSection,
-            desktop && styles.aiDesktop,
-          ]}
-        >
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>
-              AI Assistant
-            </Text>
-
-            <View style={styles.metricCard}>
-              <Text style={styles.metricTitle}>
-                Coming soon
-              </Text>
-            </View>
-          </View>
-        </View>
-      </View>
+      )}
 
       <View style={styles.bottomSpace} />
     </ScrollView>
@@ -489,43 +750,32 @@ export default function AnalyticsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F5F7FA',
   },
-
   centered: {
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
   },
-
   loadingText: {
     marginTop: 12,
-    color: '#6B7280',
   },
-
   errorTitle: {
     fontSize: 18,
     fontWeight: '700',
-    color: '#111827',
     marginBottom: 8,
   },
-
   errorText: {
     color: '#DC2626',
     textAlign: 'center',
     marginBottom: 8,
   },
-
   errorHint: {
-    color: '#6B7280',
     textAlign: 'center',
     fontSize: 13,
   },
-
   content: {
     padding: 18,
   },
-
   desktopContent: {
     maxWidth: 960,
     alignSelf: 'center',
@@ -533,280 +783,232 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     paddingTop: 24,
   },
-
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 8,
+  },
+  badge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    marginBottom: 6,
+  },
+  badgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  screenTitle: {
+    fontSize: 26,
+    fontWeight: '800',
+  },
+  customizeBtn: {
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  customizeBtnText: {
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  customPanel: {
+    borderWidth: 1.5,
+    padding: 16,
+    marginTop: 10,
+    marginBottom: 12,
+  },
+  customPanelHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  customPanelTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  resetText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  styleOptionList: {
+    gap: 8,
+    marginBottom: 14,
+  },
+  styleOptionCard: {
+    padding: 12,
+  },
+  styleOptionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  styleOptionDesc: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 12,
+  },
+  chip: {
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  chipText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  textInput: {
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    marginBottom: 12,
+  },
+  swatchRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 12,
+  },
+  swatch: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  switchLabel: {
+    fontSize: 14,
+  },
   section: {
     marginBottom: 28,
   },
-
   sectionTitle: {
     fontSize: 21,
     fontWeight: '700',
-    color: '#111827',
     marginBottom: 14,
-    marginTop: 28,
+    marginTop: 16,
   },
-
   stats: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     gap: 12,
   },
-
   statsDesktop: {
     flexWrap: 'nowrap',
   },
-
   statCard: {
     width: '47%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 18,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
   },
-
   statCardDesktop: {
     width: 'auto',
     flex: 1,
   },
-
   statNumber: {
     fontSize: 28,
     fontWeight: '700',
-    color: '#2563EB',
   },
-
   statTitle: {
     marginTop: 6,
-    color: '#6B7280',
     fontSize: 14,
   },
-
-  statExtra: {
-    marginTop: 8,
-    color: '#16A34A',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-
-  warningText: {
-    color: '#D97706',
-  },
-
   largeRow: {
     width: '100%',
   },
-
   largeRowDesktop: {
     flexDirection: 'row',
     gap: 20,
   },
-
   leftSide: {
     width: '100%',
   },
-
   rightSide: {
     width: '100%',
   },
-
   desktopColumn: {
     flex: 1,
   },
-
   chartCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 18,
     marginBottom: 14,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
   },
-
-  barChart: {
-    height: 220,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'flex-end',
-  },
-
-  barColumn: {
-    flex: 1,
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-  },
-
-  barNumber: {
-    marginBottom: 8,
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#111827',
-  },
-
-  barBackground: {
-    width: 30,
-    height: 150,
-    backgroundColor: '#EEF2FF',
-    borderRadius: 8,
-    justifyContent: 'flex-end',
-    overflow: 'hidden',
-  },
-
-  bar: {
-    width: '100%',
-    backgroundColor: '#2563EB',
-    borderRadius: 8,
-  },
-
-  barName: {
-    marginTop: 8,
-    fontSize: 10,
-    color: '#6B7280',
-    textAlign: 'center',
-  },
-
   listItem: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 18,
     marginBottom: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
   },
-
   listTitle: {
     fontSize: 16,
     fontWeight: '600',
-    color: '#111827',
   },
-
   listValue: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#2563EB',
   },
-
-  responseChart: {
-    height: 210,
-    justifyContent: 'flex-end',
-  },
-
-  responseLine: {
-    height: 1,
-    backgroundColor: '#E5E7EB',
-    marginBottom: 45,
-  },
-
-  responseBars: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'flex-end',
-  },
-
-  responseColumn: {
-    flex: 1,
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-  },
-
-  responseBar: {
-    width: 12,
-    backgroundColor: '#60A5FA',
-    borderRadius: 8,
-  },
-
-  responseMonth: {
-    marginTop: 8,
-    fontSize: 10,
-    color: '#6B7280',
-  },
-
   chartText: {
     marginTop: 10,
     fontSize: 13,
     fontWeight: '600',
-    color: '#6B7280',
   },
-
   bottomRow: {
     width: '100%',
   },
-
   bottomRowDesktop: {
     flexDirection: 'row',
     gap: 20,
   },
-
   emergencySection: {
     width: '100%',
   },
-
   emergencyDesktop: {
     flex: 2,
   },
-
   aiSection: {
     width: '100%',
   },
-
   aiDesktop: {
     flex: 1,
   },
-
   emergencyCards: {
     width: '100%',
   },
-
   emergencyCardsDesktop: {
     flexDirection: 'row',
     gap: 12,
   },
-
   metricCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 18,
     marginBottom: 12,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
   },
-
   metricCardDesktop: {
     flex: 1,
     marginBottom: 0,
   },
-
   metricTitle: {
     fontSize: 15,
-    color: '#6B7280',
   },
-
   metricNumber: {
     marginTop: 8,
     fontSize: 24,
     fontWeight: '700',
-    color: '#111827',
   },
-
   bottomSpace: {
     height: 40,
   },
