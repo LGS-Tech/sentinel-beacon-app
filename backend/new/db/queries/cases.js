@@ -423,7 +423,7 @@ async function analyticsSummary(organizationId) {
   const clauses = [];
   appendOrganizationFilter(clauses, params, organizationId, "organization_id");
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  const [overview, byCategory, hotspots, services] = await Promise.all([
+  const [overview, byCategory, hotspots, services, heatmapPoints] = await Promise.all([
     query(
       `
       SELECT
@@ -473,6 +473,23 @@ async function analyticsSummary(organizationId) {
     `,
       params
     ),
+
+    query(
+        `
+        SELECT
+          id,
+          location_x::float8 AS x,
+          location_y::float8 AS y,
+          floor,
+          category,
+          COALESCE(NULLIF(location_label, ''), '(unlabelled)') AS label
+        FROM cases
+        ${where ? `${where} AND` : "WHERE"} location_x IS NOT NULL
+          AND location_y IS NOT NULL
+          ORDER BY created_at DESC
+      `,
+        params
+      ),
   ]);
 
   return {
@@ -483,6 +500,7 @@ async function analyticsSummary(organizationId) {
     byCategory: byCategory.rows,
     hotspots: hotspots.rows,
     servicesContacted: services.rows[0],
+    heatmapPoints: heatmapPoints.rows,
   };
 }
 

@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -13,18 +13,34 @@ import {
   View,
 } from 'react-native';
 
-import { AnalyticsChart, type SeriesPoint } from '@/components/AnalyticsChart';
-import { ApiError, getAnalyticsSummary, type AnalyticsSummary } from '@/lib/api';
+import {
+  AnalyticsChart,
+  type ChartPresentation,
+  type SeriesPoint,
+} from '@/components/analytics-chart';
+import {
+  CASE_CATEGORIES,
+  FloorHeatmapChart,
+  type CaseCategory,
+  type HeatmapMode,
+  type HeatmapPoint,
+} from '@/components/floor-heatmap-chart';
+import { ApiError, getAnalyticsSummary, getAuthToken, type AnalyticsSummary } from '@/lib/api';
+import {
+  fetchFloorPlanBlob,
+  listFloorPlans,
+} from '@/lib/db';
+import {
+  caseMatchesFloor,
+  DEFAULT_FLOOR_ID,
+  FLOORS,
+  getFloorById,
+  isFloorId,
+  type FloorId,
+} from '@/lib/floors';
 
 type DashboardStyleId = 'acme' | 'midnight' | 'contrast';
-
-export type ChartPresentation =
-  | 'bar'
-  | 'line'
-  | 'pie'
-  | 'histogram'
-  | 'scatter'
-  | 'combo';
+type HeatmapFloorFilter = 'all' | FloorId;
 
 interface DashboardStyleTheme {
   id: DashboardStyleId;
@@ -93,9 +109,13 @@ interface DashboardPrefs {
   compactMode: boolean;
   incidentChartType: Exclude<ChartPresentation, 'combo'>;
   responseChartType: Extract<ChartPresentation, 'line' | 'bar' | 'combo' | 'scatter'>;
+  heatmapMode: HeatmapMode;
+  heatmapFloor: HeatmapFloorFilter;
+  heatmapCategories: Record<CaseCategory, boolean>;
   showOverview: boolean;
   showIncidents: boolean;
   showHotspots: boolean;
+  showHeatmap: boolean;
   showResponseTime: boolean;
   showEmergencyServices: boolean;
   showAiAssistant: boolean;
@@ -108,15 +128,24 @@ const DEFAULT_PREFS: DashboardPrefs = {
   compactMode: false,
   incidentChartType: 'bar',
   responseChartType: 'line',
+  heatmapMode: 'heat',
+  heatmapFloor: 'all',
+  heatmapCategories: {
+    Fire: true,
+    Intruder: true,
+    Injury: true,
+    Maintenance: true,
+  },
   showOverview: true,
   showIncidents: true,
   showHotspots: true,
+  showHeatmap: true,
   showResponseTime: true,
   showEmergencyServices: true,
   showAiAssistant: true,
 };
 
-const PREFS_STORAGE_KEY = 'analytics_screen_prefs_v2';
+const PREFS_STORAGE_KEY = 'analytics_screen_prefs_v3';
 const ACCENT_PRESETS = ['#2563EB', '#0D9488', '#7C3AED', '#DC2626', '#D97706', '#38BDF8'];
 
 const INCIDENT_MODES: { id: Exclude<ChartPresentation, 'combo'>; label: string }[] = [
@@ -137,7 +166,7 @@ const RESPONSE_MODES: {
   { id: 'scatter', label: 'Scatter' },
 ];
 
-// Placeholder response-time yellow line data until wired to something else
+// Placeholder response-time trend data until wired to a time-series endpoint
 const responseTimes = [
   { month: 'Mar', pct: 72, secondary: 45 },
   { month: 'Apr', pct: 58, secondary: 62 },
@@ -169,7 +198,7 @@ export default function AnalyticsScreen() {
   const { width } = useWindowDimensions();
   const desktop = width >= 768;
 
-  const [data, setData] = useState<AnalyticsSummary | null>(null);
+  const [data, setData] = useState<(AnalyticsSummary & { heatmapPoints?: HeatmapPoint[] }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [restricted, setRestricted] = useState(false);
@@ -178,13 +207,23 @@ export default function AnalyticsScreen() {
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
+  
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(PREFS_STORAGE_KEY);
         if (active && raw) {
-          setPrefs({ ...DEFAULT_PREFS, ...JSON.parse(raw) });
+          const parsed = JSON.parse(raw);
+          setPrefs({
+            ...DEFAULT_PREFS,
+            ...parsed,
+            heatmapCategories: {
+              ...DEFAULT_PREFS.heatmapCategories,
+              ...(parsed.heatmapCategories ?? {}),
+            },
+          });
         }
       } catch {
         // Fallback to DEFAULT_PREFS if storage is unavailable
@@ -222,11 +261,7 @@ export default function AnalyticsScreen() {
           if (active) {
             setData(null);
             setRestricted(e instanceof ApiError && e.status === 403);
-            setError(
-              e instanceof Error
-                ? e.message
-                : 'Could not load analytics'
-            );
+            setError(e instanceof Error ? e.message : 'Could not load analytics');
           }
         } finally {
           if (active) {
@@ -257,6 +292,76 @@ export default function AnalyticsScreen() {
 
   const togglePref = (key: keyof DashboardPrefs) => {
     setPrefs((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const [uploadedFloorPlans, setUploadedFloorPlans] = useState<
+  Partial<Record<FloorId, string>>
+>({});
+const floorPlanObjectUrls = useRef<string[]>([]);
+
+useEffect(() => {
+  let cancelled = false;
+
+  async function loadFloorPlans() {
+    try {
+      if (!(await getAuthToken())) return;
+      const plans = await listFloorPlans();
+      if (cancelled) return;
+
+      const next: Partial<Record<FloorId, string>> = {};
+      const urls: string[] = [];
+
+      for (const plan of plans) {
+        if (!isFloorId(plan.floor)) continue;
+        const blob = await fetchFloorPlanBlob(plan.floor);
+        if (cancelled) {
+          urls.forEach((u) => URL.revokeObjectURL(u));
+          return;
+        }
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const uri = URL.createObjectURL(blob);
+          urls.push(uri);
+          next[plan.floor] = uri;
+        }
+      }
+
+      if (cancelled) {
+        urls.forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+
+      floorPlanObjectUrls.current.forEach((u) => URL.revokeObjectURL(u));
+      floorPlanObjectUrls.current = urls;
+      setUploadedFloorPlans(next);
+    } catch {
+      // Fall back to bundled floor plan assets if API fetch fails
+    }
+  }
+
+  loadFloorPlans();
+
+  return () => {
+    cancelled = true;
+    floorPlanObjectUrls.current.forEach((u) => URL.revokeObjectURL(u));
+    floorPlanObjectUrls.current = [];
+  };
+}, []);
+
+const activeUnderlayFloorId: FloorId =
+  prefs.heatmapFloor === 'all' ? DEFAULT_FLOOR_ID : prefs.heatmapFloor;
+
+const underlaySource = uploadedFloorPlans[activeUnderlayFloorId]
+  ? { uri: uploadedFloorPlans[activeUnderlayFloorId]! }
+  : getFloorById(activeUnderlayFloorId).image;
+
+  const toggleHeatmapCategory = (category: CaseCategory) => {
+    setPrefs((prev) => ({
+      ...prev,
+      heatmapCategories: {
+        ...prev.heatmapCategories,
+        [category]: !prev.heatmapCategories[category],
+      },
+    }));
   };
 
   const cardSurface = {
@@ -330,6 +435,24 @@ export default function AnalyticsScreen() {
     secondaryValue: item.secondary,
   }));
 
+  const filteredHeatmapPoints: HeatmapPoint[] = (summary.heatmapPoints ?? []).filter(
+    (pt) => {
+      //console.log('pt', pt);
+      const matchesFloor =
+        prefs.heatmapFloor === 'all' ||
+        caseMatchesFloor({ floor: pt.floor }, prefs.heatmapFloor);
+
+      const normalizedCat = CASE_CATEGORIES.find(
+        (cat) => cat.toLowerCase() === (pt.category ?? '').trim().toLowerCase()
+      );
+      const matchesCategory = normalizedCat
+        ? Boolean(prefs.heatmapCategories[normalizedCat])
+        : true;
+
+      return matchesFloor && matchesCategory;
+    }
+  );
+
   const hotspots = summary.hotspots.length
     ? summary.hotspots.map((item) => ({
         name: item.label,
@@ -347,6 +470,7 @@ export default function AnalyticsScreen() {
     { key: 'showOverview', label: 'Overview KPIs' },
     { key: 'showIncidents', label: 'Number of Incidents' },
     { key: 'showHotspots', label: 'Incident Hotspots' },
+    { key: 'showHeatmap', label: 'Floor Heatmap & Scatter' },
     { key: 'showResponseTime', label: 'Average Response Time' },
     { key: 'showEmergencyServices', label: 'Emergency Services' },
     { key: 'showAiAssistant', label: 'AI Assistant' },
@@ -355,10 +479,7 @@ export default function AnalyticsScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: theme.screenBg }]}
-      contentContainerStyle={[
-        styles.content,
-        desktop && styles.desktopContent,
-      ]}
+      contentContainerStyle={[styles.content, desktop && styles.desktopContent]}
       showsVerticalScrollIndicator={false}
     >
       {/* Header & Customization Trigger */}
@@ -687,6 +808,148 @@ export default function AnalyticsScreen() {
         </View>
       )}
 
+      {/* Floor Heatmap & Scatter Section */}
+      {prefs.showHeatmap && (
+        <View style={[styles.section, { marginBottom: sectionGap }]}>
+          <View style={styles.heatmapHeader}>
+            <Text
+              style={[
+                styles.sectionTitle,
+                { color: theme.textPrimary, marginTop: 0, marginBottom: 0 },
+              ]}
+            >
+              Floor Heatmap & Scatter
+            </Text>
+
+            <View style={styles.chipRow}>
+              {(['heat', 'scatter'] as HeatmapMode[]).map((mode) => {
+                const active = prefs.heatmapMode === mode;
+                return (
+                  <TouchableOpacity
+                    key={mode}
+                    onPress={() => setPrefs((p) => ({ ...p, heatmapMode: mode }))}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? accent : theme.screenBg,
+                        borderColor: active ? accent : theme.borderColor,
+                        borderRadius: Math.min(theme.radius, 10),
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? '#FFFFFF' : theme.textPrimary },
+                      ]}
+                    >
+                      {mode === 'heat' ? 'Heatmap' : 'Scatter'}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipRow}
+          >
+            <TouchableOpacity
+              onPress={() => setPrefs((p) => ({ ...p, heatmapFloor: 'all' }))}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: prefs.heatmapFloor === 'all' ? accent : theme.surfaceBg,
+                  borderColor: prefs.heatmapFloor === 'all' ? accent : theme.borderColor,
+                  borderRadius: Math.min(theme.radius, 10),
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  { color: prefs.heatmapFloor === 'all' ? '#FFFFFF' : theme.textPrimary },
+                ]}
+              >
+                All Floors
+              </Text>
+            </TouchableOpacity>
+
+            {FLOORS.map((floor) => {
+              const active = prefs.heatmapFloor === floor.id;
+              return (
+                <TouchableOpacity
+                  key={floor.id}
+                  onPress={() => setPrefs((p) => ({ ...p, heatmapFloor: floor.id }))}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? accent : theme.surfaceBg,
+                      borderColor: active ? accent : theme.borderColor,
+                      borderRadius: Math.min(theme.radius, 10),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: active ? '#FFFFFF' : theme.textPrimary },
+                    ]}
+                  >
+                    {floor.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          <View style={styles.chipRow}>
+            {CASE_CATEGORIES.map((category) => {
+              const included = Boolean(prefs.heatmapCategories[category]);
+              return (
+                <TouchableOpacity
+                  key={category}
+                  onPress={() => toggleHeatmapCategory(category)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: included ? accent : theme.screenBg,
+                      borderColor: included ? accent : theme.borderColor,
+                      borderRadius: Math.min(theme.radius, 10),
+                      opacity: included ? 1 : 0.65,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: included ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    {included ? `✓ ${category}` : `+ ${category}`}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View style={[styles.chartCard, cardSurface]}>
+            <FloorHeatmapChart
+              mode={prefs.heatmapMode}
+              points={filteredHeatmapPoints}
+              floorPlanSource={underlaySource}
+              accentColor={accent}
+              textColor={theme.textPrimary}
+              mutedColor={theme.textSecondary}
+              borderColor={theme.borderColor}
+              surfaceColor={theme.screenBg}
+            />
+          </View>
+        </View>
+      )}
+
       {/* Emergency Services and AI */}
       {(prefs.showEmergencyServices || prefs.showAiAssistant) && (
         <View style={[styles.bottomRow, desktop && styles.bottomRowDesktop]}>
@@ -697,12 +960,7 @@ export default function AnalyticsScreen() {
                   Emergency Services
                 </Text>
 
-                <View
-                  style={[
-                    styles.emergencyCards,
-                    desktop && styles.emergencyCardsDesktop,
-                  ]}
-                >
+                <View style={[styles.emergencyCards, desktop && styles.emergencyCardsDesktop]}>
                   {emergencyServices.map((item) => (
                     <View
                       key={item.name}
@@ -849,6 +1107,15 @@ const styles = StyleSheet.create({
   styleOptionDesc: {
     fontSize: 12,
     marginTop: 2,
+  },
+  heatmapHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 16,
+    marginBottom: 10,
   },
   chipRow: {
     flexDirection: 'row',

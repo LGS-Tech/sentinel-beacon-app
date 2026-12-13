@@ -1,23 +1,31 @@
 import React from 'react';
 import { Text, View } from 'react-native';
 import Svg, {
-    Circle,
-    G,
-    Line,
-    Path,
-    Polyline,
-    Rect,
-    Text as SvgText,
+  Circle,
+  G,
+  Line,
+  Path,
+  Polyline,
+  Rect,
+  Text as SvgText,
 } from 'react-native-svg';
 
 export interface SeriesPoint {
   label: string;
   value: number;
-  secondaryValue?: number; // Used by combo chart
+  secondaryValue?: number;
 }
 
+export type ChartPresentation =
+  | 'bar'
+  | 'line'
+  | 'pie'
+  | 'histogram'
+  | 'scatter'
+  | 'combo';
+
 interface AnalyticsChartProps {
-  type: 'bar' | 'line' | 'pie' | 'histogram' | 'scatter' | 'combo';
+  type: ChartPresentation;
   points: SeriesPoint[];
   accentColor: string;
   secondaryColor?: string;
@@ -81,13 +89,19 @@ export function AnalyticsChart({
       }))
     : [{ label: 'None', value: 0 }];
 
-  // Pie Chart
   if (type === 'pie') {
     const total = safePoints.reduce((sum, p) => sum + Math.max(0, p.value), 0);
     const cx = 95;
     const cy = height / 2;
     const radius = Math.min(cx - 16, height / 2 - 16);
-    const palette = [accentColor, '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#14B8A6'];
+    const palette = [
+      accentColor,
+      '#10B981',
+      '#F59E0B',
+      '#EC4899',
+      '#6366F1',
+      '#14B8A6',
+    ];
 
     let currentAngle = 0;
 
@@ -95,12 +109,7 @@ export function AnalyticsChart({
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Svg width={190} height={height} viewBox={`0 0 190 ${height}`}>
           {total <= 0 ? (
-            <Circle
-              cx={cx}
-              cy={cy}
-              r={radius}
-              fill={gridColor}
-            />
+            <Circle cx={cx} cy={cy} r={radius} fill={gridColor} />
           ) : (
             safePoints.map((pt, idx) => {
               const sliceVal = Math.max(0, pt.value);
@@ -146,7 +155,10 @@ export function AnalyticsChart({
                   backgroundColor: palette[idx % palette.length],
                 }}
               />
-              <Text style={{ color: textColor, fontSize: 12, flex: 1 }} numberOfLines={1}>
+              <Text
+                style={{ color: textColor, fontSize: 12, flex: 1 }}
+                numberOfLines={1}
+              >
                 {pt.label}
               </Text>
               <Text style={{ color: mutedColor, fontSize: 12, fontWeight: '700' }}>
@@ -159,7 +171,6 @@ export function AnalyticsChart({
     );
   }
 
-  // Cartesian scales for bar, histogram, line, scatter, and combo
   const maxVal = Math.max(
     ...safePoints.map((p) => Math.max(p.value, p.secondaryValue ?? 0)),
     1
@@ -181,10 +192,12 @@ export function AnalyticsChart({
 
   const isHistogram = type === 'histogram';
   const barWidth = isHistogram
-    ? Math.max(8, colSlotW - 2) // Contiguous bins with minimal gap for histograms
+    ? Math.max(8, colSlotW - 2)
     : Math.max(10, Math.min(28, colSlotW * 0.55));
 
-  const lineCoords = safePoints.map((pt, i) => `${getX(i)},${getY(pt.value)}`).join(' ');
+  const lineCoords = safePoints
+    .map((pt, i) => `${getX(i)},${getY(pt.value)}`)
+    .join(' ');
   const comboLineCoords = safePoints
     .map((pt, i) => `${getX(i)},${getY(pt.secondaryValue ?? pt.value)}`)
     .join(' ');
