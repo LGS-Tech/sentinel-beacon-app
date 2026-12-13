@@ -98,17 +98,6 @@ const sections: SettingSection[] = [
     ],
   },
   {
-    title: "Integrations",
-    data: [
-      {
-        id: "9",
-        label: "Integrations",
-        route: "/settings/integrations",
-        icon: "hub",
-      },
-    ],
-  },
-  {
     title: "Appearance",
     data: [
       { id: "10", label: "Theme", route: "/settings/theme", icon: "palette" },
@@ -180,7 +169,6 @@ export default function SettingsScreen() {
               : "Paused",
             "/settings/theme": THEME_LABELS[appearance.theme],
             "/settings/text-size": TEXT_SCALE_LABELS[appearance.textScale],
-            "/settings/integrations": "PostgreSQL API health checks",
           });
         } catch {
           if (!active) return;

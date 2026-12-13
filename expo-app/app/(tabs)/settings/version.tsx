@@ -15,7 +15,6 @@ const highlights = [
 
 export default function VersionScreen() {
   const appVersion = Constants.expoConfig?.version ?? "1.0.0";
-  const appName = Constants.expoConfig?.name ?? "Sentinel Beacon";
 
   return (
     <ScrollView
@@ -28,7 +27,7 @@ export default function VersionScreen() {
       </Text>
 
       <View style={[settingsStyles.card, styles.heroCard]}>
-        <Text style={styles.heroName}>{appName}</Text>
+        <Text style={styles.heroName}>LGS-Tech</Text>
         <Text style={styles.heroVersion}>v{appVersion}</Text>
       </View>
 

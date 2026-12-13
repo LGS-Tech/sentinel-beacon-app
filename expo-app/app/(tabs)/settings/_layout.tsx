@@ -30,7 +30,6 @@ export default function SettingsLayout() {
         options={{ title: "Notifications" }}
       />
       <Stack.Screen name="permissions" options={{ title: "Permissions" }} />
-      <Stack.Screen name="integrations" options={{ title: "Integrations" }} />
       <Stack.Screen name="theme" options={{ title: "Theme" }} />
       <Stack.Screen name="text-size" options={{ title: "Text Size" }} />
       <Stack.Screen name="storage" options={{ title: "Storage Usage" }} />
