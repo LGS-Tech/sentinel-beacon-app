@@ -19,6 +19,7 @@ async function applySchema(client) {
     await client.query(migration);
     const reportMigration = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '20261121-report-incident-fields.sql'), 'utf8');
     await client.query(reportMigration);
+    await client.query(fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '20261214-floor-plan-rooms.sql'), 'utf8'));
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

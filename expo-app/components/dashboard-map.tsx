@@ -11,8 +11,8 @@ import {
 
 import { FLOORS, type FloorId } from '@/lib/floors';
 
-const MAP_W = 1525;
-const MAP_H = 959;
+import { CASE_MAP_LEGEND, caseMarkerColour } from '@/lib/case-map-colours';
+import { MAP_WIDTH as MAP_W, MAP_HEIGHT as MAP_H } from '@/lib/map-rooms';
 const MARKER_SIZE = 26;
 
 type Props = {
@@ -20,6 +20,7 @@ type Props = {
   selectedCase: any;
   floorPlan: any;
   selectedFloor: FloorId;
+  onEditRooms?: () => void;
   onFloorChange: (floorId: FloorId) => void;
   onMarkerPress: (item: any) => void;
   onView: (item: any) => void;
@@ -142,17 +143,10 @@ export default function DashboardMap({
   floorPlan,
   selectedFloor,
   onFloorChange,
+  onEditRooms,
   onMarkerPress,
   onView,
 }: Props) {
-  function getMarkerColour(title: string) {
-    if (title.startsWith('Fire')) return '#DC2626';
-    if (title.startsWith('Intruder')) return '#F97316';
-    if (title.startsWith('Injury')) return '#16A34A';
-    if (title.startsWith('Maintenance')) return '#2563EB';
-    return '#6B7280';
-  }
-
   const mapContent = (
     <>
       <Image source={floorPlan} style={styles.image} resizeMode="contain" />
@@ -175,11 +169,10 @@ export default function DashboardMap({
             }
             style={[
               styles.marker,
-              { backgroundColor: getMarkerColour(item.title) },
+              { backgroundColor: caseMarkerColour(item) },
               Platform.OS === 'web' && ({ cursor: 'pointer' } as any),
             ]}
           >
-            <View style={styles.markerGlow} />
           </Pressable>
         </View>
       ))}
@@ -191,14 +184,9 @@ export default function DashboardMap({
       {/* Legend */}
       <View style={styles.legend} pointerEvents="none">
         <Text style={styles.legendTitle}>Active Cases</Text>
-        {[
-          { color: '#2563EB', label: 'Maintenance' },
-          { color: '#DC2626', label: 'Fire' },
-          { color: '#F97316', label: 'Intruder' },
-          { color: '#16A34A', label: 'Injury' },
-        ].map(({ color, label }) => (
+        {CASE_MAP_LEGEND.map(({ colour, label }) => (
           <View key={label} style={styles.legendRow}>
-            <View style={[styles.legendDot, { backgroundColor: color }]} />
+            <View style={[styles.legendDot, { backgroundColor: colour }]} />
             <Text style={styles.legendLabel}>{label}</Text>
           </View>
         ))}
@@ -232,6 +220,11 @@ export default function DashboardMap({
             );
           })}
         </View>
+        {onEditRooms && (
+          <Pressable accessibilityRole="button" style={styles.editRooms} onPress={onEditRooms}>
+            <Text style={styles.floorChipTextActive}>Label rooms</Text>
+          </Pressable>
+        )}
       </View>
 
       {Platform.OS === 'web' ? (
@@ -275,14 +268,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 2,
     borderColor: '#FFFFFF',
-  },
-
-  markerGlow: {
-    position: 'absolute',
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(255,255,255,0.25)',
   },
 
   legend: {
@@ -382,6 +367,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#4B5563',
   },
+
+  editRooms: { marginTop: 10, paddingVertical: 4 },
 
   floorChipTextActive: {
     color: '#1D4ED8',

@@ -98,3 +98,10 @@ From `backend/new`:
 ## Note for the team
 
 **PostgreSQL is the live backend data layer.** Set `DATABASE_URL` and run `npm run db:setup` before starting the API.
+
+For room names from incident pins, open the dashboard, choose an uploaded floor,
+and select **Label rooms** as a lead or maintainer. Mark opposite corners inside
+a room, enter its name, add the area, and save the labels. Labels are shared
+within the organisation on that floor. Pins in unmapped areas still allow a
+manual name. Uploading a replacement floor plan clears its labels so they can
+be drawn against the new image.

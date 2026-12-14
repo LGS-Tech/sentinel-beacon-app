@@ -9,6 +9,7 @@ const FLOOR_PLAN_SELECT = `
     p.organization_id,
     p.floor,
     p.filename,
+    p.room_regions,
     p.mime_type,
     p.storage_url,
     p.storage_provider,
@@ -92,7 +93,8 @@ async function upsertFloorPlan(organizationId, floorId, body) {
        storage_provider = EXCLUDED.storage_provider,
        file_size_bytes = EXCLUDED.file_size_bytes,
        uploaded_by_user_id = EXCLUDED.uploaded_by_user_id,
-       updated_at = EXCLUDED.updated_at
+       room_regions = '[]'::jsonb,
+       updated_at = GREATEST(floor_plans.updated_at + 1, EXCLUDED.updated_at)
      RETURNING id`,
     [
       organizationId,
@@ -108,6 +110,17 @@ async function upsertFloorPlan(organizationId, floorId, body) {
   );
 
   return getFloorPlan(organizationId, floor);
+}
+
+async function updateRoomRegions(organizationId, floorId, version, regions) {
+  const result = await query(
+    `UPDATE floor_plans
+     SET room_regions = $4::jsonb, updated_at = GREATEST(updated_at + 1, $5)
+     WHERE organization_id = $1 AND floor = $2 AND updated_at = $3
+     RETURNING *`,
+    [organizationId, requireFloorId(floorId), version, JSON.stringify(regions), nowMs()]
+  );
+  return floorPlanToApi(result.rows[0]);
 }
 
 async function deleteFloorPlan(organizationId, floorId) {
@@ -130,4 +143,5 @@ module.exports = {
   getFloorPlan,
   upsertFloorPlan,
   deleteFloorPlan,
+  updateRoomRegions,
 };

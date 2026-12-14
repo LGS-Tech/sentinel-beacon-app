@@ -3,8 +3,11 @@ const {
   getFloorPlan,
   getFloorPlanRow,
   upsertFloorPlan,
+  updateRoomRegions,
 } = require("../db/queries/floorPlans");
 const { requireRequestOrganization } = require("../db/orgScope");
+const { validateRoomRegions } = require("../storage/roomRegions");
+const FLOOR_ROOM_EDITOR_ROLES = ["lead", "maintainer"];
 const r2 = require("../storage/r2");
 const {
   parseFloorId,
@@ -32,7 +35,7 @@ const listOrganisationFloorPlans = async (req, res) => {
     const organizationId = requireRequestOrganization(req, res);
     if (organizationId == null) return;
     const items = await listFloorPlans(organizationId);
-    res.json(items);
+    res.json(items.map((item) => ({ ...item, canEditRooms: FLOOR_ROOM_EDITOR_ROLES.includes(req.user.userType) })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to list floor plans" });
@@ -64,6 +67,10 @@ const getOrganisationFloorPlanContent = async (req, res) => {
     const row = await getFloorPlanRow(organizationId, floorId);
     if (!row) {
       return res.status(404).json({ error: "Floor plan not found" });
+    }
+
+    if (req.query?.version !== undefined && req.query.version !== String(row.updated_at)) {
+      return res.status(409).json({ error: "The floor plan changed. Reload it and try again." });
     }
 
     if (row.storage_provider !== "r2" && row.storage_provider !== "s3") {
@@ -163,7 +170,7 @@ const upsertOrganisationFloorPlan = async (req, res) => {
       }
     }
 
-    res.status(previous ? 200 : 201).json(saved);
+    res.status(previous ? 200 : 201).json({ ...saved, canEditRooms: FLOOR_ROOM_EDITOR_ROLES.includes(req.user.userType) });
   } catch (err) {
     if (uploadedKey) {
       try {
@@ -176,7 +183,28 @@ const upsertOrganisationFloorPlan = async (req, res) => {
   }
 };
 
+const updateOrganisationRoomRegions = async (req, res, next) => {
+  try {
+    const organizationId = requireRequestOrganization(req, res);
+    if (organizationId == null) return;
+    const floorId = requireFloor(req, res);
+    if (!floorId) return;
+    const { version, roomRegions } = req.body || {};
+    const regions = validateRoomRegions(roomRegions);
+    if (!Number.isSafeInteger(version) || version < 0 || regions === null) {
+      return res.status(400).json({ error: "Provide valid room names and non-overlapping areas." });
+    }
+    const saved = await updateRoomRegions(organizationId, floorId, version, regions);
+    if (!saved) return res.status(409).json({ error: "The floor plan changed or no longer exists. Reload it and try again." });
+    res.json({ ...saved, canEditRooms: true });
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
+  FLOOR_ROOM_EDITOR_ROLES,
+  updateOrganisationRoomRegions,
   listOrganisationFloorPlans,
   getOrganisationFloorPlan,
   getOrganisationFloorPlanContent,

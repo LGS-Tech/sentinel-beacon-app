@@ -21,6 +21,7 @@ function floorPlanToApi(row) {
     id: row.id,
     floor: row.floor,
     filename: row.filename,
+    roomRegions: row.room_regions ?? [],
     mimeType: row.mime_type,
     storageUrl: floorPlanContentPath(row.floor),
     storageProvider: row.storage_provider,

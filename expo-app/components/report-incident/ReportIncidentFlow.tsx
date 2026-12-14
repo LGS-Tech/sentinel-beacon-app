@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { getDepartments, getUsers } from '@/lib/api';
+import { roomAtPoint, type RoomRegion } from '@/lib/map-rooms';
 import type { FloorId } from '@/lib/floors';
 import AssignStep from './AssignStep';
 import DetailsStep from './DetailsStep';
@@ -23,6 +24,7 @@ type Props = {
   subType: string;
   initialFloor: FloorId;
   getFloorPlan: (floorId: FloorId) => any;
+  getFloorRooms: (floorId: FloorId) => RoomRegion[];
 
   onSubmit: (data: {
     details: { description: string; priority: string; severity: string };
@@ -36,7 +38,7 @@ type Props = {
   onClose: () => void;
 };
 
-export default function ReportIncidentFlow({ visible, category, subType, initialFloor, getFloorPlan, onSubmit, onClose }: Props) {
+export default function ReportIncidentFlow({ visible, category, subType, initialFloor, getFloorPlan, getFloorRooms, onSubmit, onClose }: Props) {
   const [step, setStep] = useState(0);
 
   const [details, setDetails] = useState({
@@ -130,11 +132,19 @@ function updateDetails(field: 'description' | 'priority' | 'severity', value: st
                       value={location}
                       floorPlan={getFloorPlan(location.floor)}
                       coords={coords}
-                      onPickCoords={setCoords}
+                      onPickCoords={(point) => {
+                        setCoords(point);
+                        const room = roomAtPoint(getFloorRooms(location.floor), point);
+                        setLocation((prev) => ({ ...prev, room }));
+                      }}
                       onChange={(field, v) => {
                         // A pin only makes sense on the floor it was placed on.
-                        if (field === 'floor' && v !== location.floor) setCoords(null);
-                        setLocation((prev) => ({ ...prev, [field]: v }));
+                        if (field === 'floor' && v !== location.floor) {
+                          setCoords(null);
+                          setLocation((prev) => ({ ...prev, floor: v as FloorId, room: '', landmark: '' }));
+                        } else {
+                          setLocation((prev) => ({ ...prev, [field]: v }));
+                        }
                       }}
                 />
 
