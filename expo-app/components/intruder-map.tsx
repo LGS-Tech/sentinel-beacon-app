@@ -9,14 +9,10 @@ import {
   View,
 } from 'react-native';
 
-const MAP_W = 1525;
-const MAP_H = 959;
+import { MAP_WIDTH as MAP_W, MAP_HEIGHT as MAP_H, type MapPoint } from '@/lib/map-rooms';
 const MARKER_SIZE = 25;
 
-type Coords = {
-  x: number;
-  y: number;
-};
+type Coords = MapPoint;
 
 type Props = {
   floorPlan: any;
@@ -24,6 +20,7 @@ type Props = {
   showMarker: boolean;
   selectedCoords: Coords;
   onMapPress: (coords: Coords) => void;
+  overlay?: React.ReactNode;
 };
 
 // Web-only: zoom to cursor + drag pan + click-to-place when updateMode
@@ -40,7 +37,7 @@ function WebMapContainer({
   const [size, setSize] = useState({ w: 0, h: 0 });
   const tRef = useRef({ x: 0, y: 0, scale: 0.5 });
   const [t, setT] = useState({ x: 0, y: 0, scale: 0.5 });
-  const drag = useRef<{ mx: number; my: number; moved: boolean } | null>(null);
+  const drag = useRef<{ id: number; mx: number; my: number; startX: number; startY: number; moved: boolean } | null>(null);
   const ready = useRef(false);
   const updateModeRef = useRef(updateMode);
   const onMapPressRef = useRef(onMapPress);
@@ -89,51 +86,61 @@ function WebMapContainer({
       setT({ ...next });
     };
 
-    const onMouseDown = (e: MouseEvent) => {
-      drag.current = { mx: e.clientX, my: e.clientY, moved: false };
+    const onPointerDown = (e: PointerEvent) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      drag.current = { id: e.pointerId, mx: e.clientX, my: e.clientY, startX: e.clientX, startY: e.clientY, moved: false };
+      el.setPointerCapture(e.pointerId);
       el.style.cursor = updateModeRef.current ? 'crosshair' : 'grabbing';
     };
-    const onMouseMove = (e: MouseEvent) => {
-      if (!drag.current) return;
-      const dx = e.clientX - drag.current.mx;
-      const dy = e.clientY - drag.current.my;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) drag.current.moved = true;
-      drag.current.mx = e.clientX;
-      drag.current.my = e.clientY;
+    const onPointerMove = (e: PointerEvent) => {
+      const d = drag.current;
+      if (!d || d.id !== e.pointerId) return;
+      if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <= 5) return;
+      d.moved = true;
+      const dx = e.clientX - d.mx;
+      const dy = e.clientY - d.my;
+      d.mx = e.clientX;
+      d.my = e.clientY;
       const p = tRef.current;
       const next = { ...p, x: p.x + dx, y: p.y + dy };
       tRef.current = next;
-      setT({ ...next });
+      setT(next);
     };
-    const onMouseUp = (e: MouseEvent) => {
-      if (!drag.current) return;
-      const wasDrag = drag.current.moved;
+    const onPointerUp = (e: PointerEvent) => {
+      const d = drag.current;
+      if (!d || d.id !== e.pointerId) return;
       drag.current = null;
       el.style.cursor = cursor();
-      if (!wasDrag && updateModeRef.current) {
+      if (!d.moved && updateModeRef.current) {
         const rect = el.getBoundingClientRect();
         const p = tRef.current;
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
-        const mx = (cx - p.x) / p.scale / MAP_W;
-        const my = (cy - p.y) / p.scale / MAP_H;
-        if (mx >= 0 && mx <= 1 && my >= 0 && my <= 1)
-          onMapPressRef.current({ x: mx, y: my });
+        const x = (e.clientX - rect.left - p.x) / p.scale / MAP_W;
+        const y = (e.clientY - rect.top - p.y) / p.scale / MAP_H;
+        if (x >= 0 && x <= 1 && y >= 0 && y <= 1) onMapPressRef.current({ x, y });
       }
+    };
+    const onPointerCancel = () => {
+      drag.current = null;
+      el.style.cursor = cursor();
     };
 
     el.style.cursor = cursor();
     el.style.overflow = 'hidden';
     el.style.userSelect = 'none';
     el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    el.style.touchAction = 'none';
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerCancel);
+    el.addEventListener('lostpointercapture', onPointerCancel);
     return () => {
       el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerCancel);
+      el.removeEventListener('lostpointercapture', onPointerCancel);
     };
   }, []);
 
@@ -180,6 +187,7 @@ export default function IntruderMap({
   showMarker,
   selectedCoords,
   onMapPress,
+  overlay,
 }: Props) {
   const [layout, setLayout] = useState({ width: 1, height: 1 });
 
@@ -193,10 +201,12 @@ export default function IntruderMap({
   };
 
   const onTouchEnd = (e: NativeSyntheticEvent<NativeTouchEvent>) => {
-    if (!startTouch.current || !updateMode) return;
+    const start = startTouch.current;
+    startTouch.current = null;
+    if (!start || !updateMode) return;
 
-    const dx = Math.abs(e.nativeEvent.pageX - startTouch.current.x);
-    const dy = Math.abs(e.nativeEvent.pageY - startTouch.current.y);
+    const dx = Math.abs(e.nativeEvent.pageX - start.x);
+    const dy = Math.abs(e.nativeEvent.pageY - start.y);
 
     // treat as tap only if finger barely moved
     if (dx > 10 || dy > 10) return;
@@ -206,16 +216,7 @@ export default function IntruderMap({
     const x = locationX / layout.width;
     const y = locationY / layout.height;
 
-    onMapPress({ x, y });
-  };
-
-  const handleWebPress = (e: any) => {
-    if (!updateMode) return;
-    const { locationX, locationY } = e.nativeEvent;
-    onMapPress({
-      x: locationX / layout.width,
-      y: locationY / layout.height,
-    });
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) onMapPress({ x, y });
   };
 
   const layoutHandler = (e: any) => {
@@ -237,10 +238,11 @@ export default function IntruderMap({
   ) : null;
 
   const mapContent = (
-    <>
+    <View pointerEvents="none" style={styles.content}>
       <Image source={floorPlan} style={styles.image} resizeMode="contain" />
+      {overlay}
       {marker}
-    </>
+    </View>
   );
 
   if (Platform.OS === 'web') {
@@ -273,6 +275,7 @@ export default function IntruderMap({
           onLayout={layoutHandler}
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
+          onTouchCancel={() => { startTouch.current = null; }}
         >
           {mapContent}
         </View>

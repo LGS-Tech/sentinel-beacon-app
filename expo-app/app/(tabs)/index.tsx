@@ -12,6 +12,7 @@ import {
   AppState,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -24,6 +25,7 @@ import {
 import ChatSheet from '@/components/chat';
 
 import DashboardMap from '@/components/dashboard-map';
+import FloorRoomEditor from '@/components/floor-room-editor';
 
 import IntruderMap from '@/components/intruder-map';
 
@@ -53,6 +55,8 @@ import {
   fetchFloorPlanBlob,
   getCases,
   listFloorPlans,
+  saveFloorPlanRooms,
+  type FloorPlan,
   updateCase,
   uploadFloorPlan,
 } from '@/lib/db';
@@ -65,9 +69,22 @@ import {
   normalizeFloorId,
   type FloorId,
 } from '@/lib/floors';
+import { roomAtPoint } from '@/lib/map-rooms';
 import { PickedVaultFile } from '@/lib/pickVaultFile';
 
 //const db = SQLite.openDatabaseSync("app.db")
+
+function floorPlanImageUri(blob: Blob): Promise<string> {
+  if (Platform.OS === 'web') return Promise.resolve(URL.createObjectURL(blob));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error('Could not open the floor plan.'));
+    reader.onerror = () => reject(new Error('Could not open the floor plan.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 const logo = require('../../assets/images/LGS-logo.png');
 
@@ -221,11 +238,13 @@ export default function HomeScreen() {
   const [caseFloor, setCaseFloor] = useState<FloorId>(DEFAULT_FLOOR_ID);
   // Saved floor-plan object URLs, keyed by floor. Restored from the API on load.
   const [uploadedFloorPlans, setUploadedFloorPlans] = useState<
-    Partial<Record<FloorId, string>>
+    Partial<Record<FloorId, { uri: string; plan: FloorPlan }>>
   >({});
   const [floorPlansReady, setFloorPlansReady] = useState(false);
   const floorPlanObjectUrls = useRef<string[]>([]);
-  const uploadedFloorPlan = uploadedFloorPlans[selectedFloor] ?? null ;
+  const uploadedFloorPlan = uploadedFloorPlans[selectedFloor] ?? null;
+  const [roomEditor, setRoomEditor] = useState<{ floor: FloorId; uri: string; plan: FloorPlan } | null>(null);
+  const getFloorRooms = (floor: FloorId) => uploadedFloorPlans[floor]?.plan.roomRegions ?? [];
 
   const questionsComplete = (caseQuestions[selectedCaseType] || []).every(
     (question, index) => questionAnswers[index]?.trim().length > 0
@@ -235,7 +254,7 @@ export default function HomeScreen() {
 
   function getFloorPlan(floorId: FloorId) {
     const uploaded = uploadedFloorPlans[floorId];
-    return uploaded ? { uri: uploaded } : getFloorById(floorId).image;
+    return uploaded ? { uri: uploaded.uri } : getFloorById(floorId).image;
   }
 
   const activeFloorPlan = getFloorPlan(selectedFloor);
@@ -315,6 +334,7 @@ export default function HomeScreen() {
     let cancelled = false;
 
     async function loadSavedFloorPlans() {
+      const objectUrls: string[] = [];
       try {
         if (!(await getAuthToken())) {
           return;
@@ -323,31 +343,22 @@ export default function HomeScreen() {
         const plans = await listFloorPlans();
         if (cancelled) return;
 
-        const next: Partial<Record<FloorId, string>> = {};
-        const objectUrls: string[] = [];
+        const next: typeof uploadedFloorPlans = {};
         for (const plan of plans) {
           if (!isFloorId(plan.floor)) continue;
-          const blob = await fetchFloorPlanBlob(plan.floor);
-          if (cancelled) {
-            objectUrls.forEach((uri) => URL.revokeObjectURL(uri));
-            return;
+          try {
+            const blob = await fetchFloorPlanBlob(plan.floor, plan.updatedAt ?? undefined);
+            if (cancelled) return;
+            const uri = await floorPlanImageUri(blob);
+            if (Platform.OS === 'web') objectUrls.push(uri);
+            if (cancelled) return;
+            next[plan.floor] = { uri, plan };
+          } catch (error) {
+            console.warn('Could not load floor ' + plan.floor, error);
           }
-          if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-            throw new Error('Unable to preview this floor plan on this device.');
-          }
-          const uri = URL.createObjectURL(blob);
-          objectUrls.push(uri);
-          next[plan.floor] = uri;
         }
 
-        if (cancelled) {
-          objectUrls.forEach((uri) => URL.revokeObjectURL(uri));
-          return;
-        }
-
-        floorPlanObjectUrls.current.forEach((uri) => {
-          URL.revokeObjectURL(uri);
-        });
+        if (cancelled) return;
         floorPlanObjectUrls.current = objectUrls;
         setUploadedFloorPlans(next);
       } catch (error) {
@@ -356,6 +367,7 @@ export default function HomeScreen() {
           error instanceof Error ? error.message : error,
         );
       } finally {
+        if (cancelled) objectUrls.forEach((uri) => URL.revokeObjectURL(uri));
         if (!cancelled) {
           setFloorPlansReady(true);
         }
@@ -622,7 +634,6 @@ export default function HomeScreen() {
 
   async function handleFloorPlanUpload() {
     const floorId = selectedFloor;
-    let localUri: string | null = null;
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -635,8 +646,6 @@ export default function HomeScreen() {
       }
 
       const asset = result.assets[0];
-      localUri = asset.uri;
-      setUploadedFloorPlans((prev) => ({ ...prev, [floorId]: localUri! }));
 
       const response = await fetch(asset.uri);
       const blob = await response.blob();
@@ -644,19 +653,14 @@ export default function HomeScreen() {
       const name =
         asset.fileName ||
         `floor-${floorId}.${mimeType === 'image/jpeg' ? 'jpg' : 'png'}`;
-      await uploadFloorPlan(floorId, {
+      const plan = await uploadFloorPlan(floorId, {
         name,
         mimeType,
         blob,
         uri: asset.uri,
       });
+      setUploadedFloorPlans((prev) => ({ ...prev, [floorId]: { uri: asset.uri, plan } }));
     } catch (error) {
-      setUploadedFloorPlans((prev) => {
-        if (!localUri || prev[floorId] !== localUri) return prev;
-        const next = { ...prev };
-        delete next[floorId];
-        return next;
-      });
       showAlert(
         'Unable to upload floor plan',
         error instanceof Error ? error.message : 'Please try again.',
@@ -819,6 +823,9 @@ export default function HomeScreen() {
                   floorPlan={activeFloorPlan}
                   selectedFloor={selectedFloor}
                   onFloorChange={handleFloorChange}
+                  onEditRooms={uploadedFloorPlan?.plan.canEditRooms
+                    ? () => setRoomEditor({ floor: selectedFloor, ...uploadedFloorPlan })
+                    : undefined}
                   onMarkerPress={setSelectedMapCase}
                   onView={openExistingCase}
                 />
@@ -981,8 +988,9 @@ export default function HomeScreen() {
                         : locationConfirmed && selectedFloor === caseFloor
                     }
                     onMapPress={(coords) => {
-                      if (updatingLocation) {
+                      if (updatingLocation && uploadedFloorPlan) {
                         setSelectedCoords(coords);
+                        setLocationInput(roomAtPoint(getFloorRooms(selectedFloor), coords));
                       }
                     }}
                   />
@@ -1095,7 +1103,6 @@ export default function HomeScreen() {
                     disabled={!selectedCoords}
                     onPress={() => {
                       if (selectedCoords) {
-                        setLocationInput(intruderLocation);
                         setShowLabelModal(true);
                       }
                     }}
@@ -1119,7 +1126,6 @@ export default function HomeScreen() {
                 disabled={!selectedCoords}
                 onPress={() => {
                   if (selectedCoords) {
-                    setLocationInput(intruderLocation);
                     setShowLabelModal(true);
                   }
                 }}
@@ -1294,9 +1300,26 @@ export default function HomeScreen() {
             subType={selectedSubType}
             onSubmit={handleSubmitReport}
             initialFloor={selectedFloor}
-            getFloorPlan={getFloorPlan}
+            getFloorPlan={(floor) => uploadedFloorPlans[floor] ? getFloorPlan(floor) : null}
+            getFloorRooms={getFloorRooms}
             onClose={() => setShowReportFlow(false)}
           />
+
+      {roomEditor && (
+        <FloorRoomEditor
+          floorPlan={{ uri: roomEditor.uri }}
+          floorLabel={getFloorById(roomEditor.floor).label}
+          initialRooms={roomEditor.plan.roomRegions ?? []}
+          onClose={() => setRoomEditor(null)}
+          onSave={async (rooms) => {
+            const { floor, uri, plan } = roomEditor;
+            if (plan.updatedAt == null) throw new Error('Reload the floor plan and try again.');
+            const saved = await saveFloorPlanRooms(floor, plan.updatedAt, rooms);
+            setUploadedFloorPlans((prev) => ({ ...prev, [floor]: { uri, plan: saved } }));
+            setRoomEditor(null);
+          }}
+        />
+      )}
 
       <Modal visible={showSituationModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -1895,19 +1918,15 @@ export default function HomeScreen() {
       <Modal visible={showLabelModal} transparent animationType="fade">
         <View  style={styles.modalOverlay}>
           <View style={styles.modalBox}>
-            <Text style={styles.modalTitle}>Enter Location</Text>
+            <Text style={styles.modalTitle}>Confirm Location</Text>
 
             <TextInput
               style={styles.input}
               placeholder="e.g. Corridor"
               placeholderTextColor="#999"
               value={locationInput}
-              maxLength={15}
-              onChangeText={(text) => {
-                if (text.length <= 15) {
-                  setLocationInput(text);
-                }
-              }}
+              maxLength={100}
+              onChangeText={setLocationInput}
             />
 
             <Pressable
@@ -1943,6 +1962,7 @@ export default function HomeScreen() {
                       locationX: coords.x,
                       locationY: coords.y,
                       locationLabel: cleanLabel,
+                      room: cleanLabel,
                       floor: selectedFloor,
                       lastUpdatedAt: Date.now(),
                     },

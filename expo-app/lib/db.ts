@@ -5,6 +5,7 @@ import {
   SESSION_EXPIRED_MESSAGE,
 } from "./api";
 import type { PickedVaultFile } from "./pickVaultFile";
+import type { RoomRegion } from "./map-rooms";
 import { Platform } from "react-native";
 
 const API =
@@ -170,6 +171,8 @@ export type FloorPlan = {
   uploadedByName: string | null;
   createdAt: number | null;
   updatedAt: number | null;
+  roomRegions?: RoomRegion[];
+  canEditRooms?: boolean;
 };
 
 export async function listFloorPlans(): Promise<FloorPlan[]> {
@@ -232,11 +235,19 @@ export async function uploadFloorPlan(
   return response.json();
 }
 
-export async function fetchFloorPlanBlob(floorId: string): Promise<Blob> {
+export async function saveFloorPlanRooms(floorId: string, version: number, roomRegions: RoomRegion[]): Promise<FloorPlan> {
+  return requestJson(`/floors/${floorId}/rooms`, {
+    method: 'PUT',
+    body: JSON.stringify({ version, roomRegions }),
+  });
+}
+
+export async function fetchFloorPlanBlob(floorId: string, version?: number): Promise<Blob> {
+  const path = `/floors/${floorId}/content`;
   const token = await getAuthToken();
   let response: Response;
   try {
-    response = await fetch(`${API}/floors/${floorId}/content`, {
+    response = await fetch(`${API}${path}${version == null ? "" : `?version=${version}`}`, {
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

@@ -32,18 +32,21 @@ export default function LocationStep({ value, onChange, floorPlan, coords, onPic
     <View>
       <Text style={styles.heading}>📍 Location</Text>
       <Text style={styles.subheading}>Select the exact location</Text>
-      {coords === null && <Text style={styles.muted}>Tap the map to place a pin</Text>}
+      {!floorPlan
+        ? <Text style={styles.muted}>There is no uploaded floor plan for this floor.</Text>
+        : coords === null && <Text style={styles.muted}>Tap the map to place a pin</Text>}
 
       <View style={twoColumns ? styles.columns : undefined}>
 
         <View style={[styles.mapBox, twoColumns && styles.column]}>
-            <IntruderMap
+          {floorPlan && <IntruderMap
+              key={value.floor}
               floorPlan={floorPlan}
               updateMode={true}
               showMarker={coords !== null}
               selectedCoords={coords ?? { x: 0, y: 0 }}
               onMapPress={onPickCoords}
-            />
+            />}
         </View>
 
         <View style={twoColumns ? styles.column : undefined}>
@@ -86,7 +89,8 @@ export default function LocationStep({ value, onChange, floorPlan, coords, onPic
             style={styles.input}
             value={value.room}
             onChangeText={(t) => onChange('room', t)}
-            placeholder="e.g. Lecture Theatre 2"
+            maxLength={100}
+            placeholder="Enter a room if the pin did not fill it"
           />
 
           <Text style={styles.label}>4. Nearby Landmark (optional)</Text>

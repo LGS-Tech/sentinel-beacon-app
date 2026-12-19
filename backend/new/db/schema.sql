@@ -489,6 +489,7 @@ CREATE TABLE IF NOT EXISTS floor_plans (
   floor TEXT NOT NULL CHECK (floor IN ('1', '2')),
   filename TEXT NOT NULL,
   mime_type TEXT,
+  room_regions JSONB NOT NULL DEFAULT '[]'::jsonb,
   storage_url TEXT NOT NULL,
   storage_provider TEXT NOT NULL DEFAULT 'r2'
     CHECK (storage_provider IN ('external', 'local', 's3', 'blob', 'r2', 'other')),
