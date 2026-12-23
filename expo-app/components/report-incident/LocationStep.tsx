@@ -34,7 +34,7 @@ export default function LocationStep({ value, onChange, floorPlan, coords, onPic
       <Text style={styles.subheading}>Select the exact location</Text>
       {!floorPlan
         ? <Text style={styles.muted}>There is no uploaded floor plan for this floor.</Text>
-        : coords === null && <Text style={styles.muted}>Tap the map to place a pin</Text>}
+        : <Text style={styles.muted}>{twoColumns ? 'Zoom in with the controls or mouse wheel.' : 'Pinch or use + to zoom in.'} Tap the map to place a pin.</Text>}
 
       <View style={twoColumns ? styles.columns : undefined}>
 
